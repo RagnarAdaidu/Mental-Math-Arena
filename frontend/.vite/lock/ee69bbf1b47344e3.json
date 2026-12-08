@@ -1,0 +1,14 @@
+{
+  "command": "dev",
+  "root": "/Users/mac/Documents/Mental Math Arena",
+  "configFile": null,
+  "mode": "development",
+  "pid": 15106,
+  "startTime": "darwin:Tue Dec  8 09:45:15 2026",
+  "urls": {
+    "local": [
+      "http://localhost:5173/"
+    ],
+    "network": []
+  }
+}
