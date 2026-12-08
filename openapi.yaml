@@ -1,0 +1,935 @@
+openapi: 3.1.0
+info:
+  title: MindSprint Mental Math Arena API
+  version: 1.0.0
+  description: |
+    REST API contract for the standalone MindSprint frontend.
+    Authentication uses an HTTP-only secure session cookie.
+
+servers:
+  - url: http://localhost:8000
+    description: Local development server
+
+tags:
+  - name: Auth
+  - name: Dashboard
+  - name: Users
+  - name: Leaderboard
+  - name: Following
+  - name: Games
+  - name: Live
+  - name: Preferences
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: mindsprint_session
+
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+    GameId:
+      name: gameId
+      in: path
+      required: true
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+
+  schemas:
+    Difficulty:
+      type: string
+      enum: [easy, medium, hard]
+
+    LeaderboardPeriod:
+      type: string
+      enum: [global, weekly, daily]
+
+    PlayerStatus:
+      type: string
+      enum: [Playing, Completed]
+
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, username, email, avatar, totalPoints, gamesPlayed, bestScore, averageAccuracy, streak]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+          minLength: 2
+          maxLength: 30
+        email:
+          type: string
+          format: email
+        avatar:
+          type: string
+          maxLength: 8
+        totalPoints:
+          type: integer
+          minimum: 0
+        gamesPlayed:
+          type: integer
+          minimum: 0
+        bestScore:
+          type: integer
+          minimum: 0
+        averageAccuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+        streak:
+          type: integer
+          minimum: 0
+
+    PublicUser:
+      allOf:
+        - $ref: '#/components/schemas/User'
+
+    LeaderboardEntry:
+      type: object
+      additionalProperties: false
+      required: [id, username, avatar, totalPoints, gamesPlayed, bestScore, accuracy]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        avatar:
+          type: string
+        totalPoints:
+          type: integer
+          minimum: 0
+        gamesPlayed:
+          type: integer
+          minimum: 0
+        bestScore:
+          type: integer
+          minimum: 0
+        accuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+
+    GameHistory:
+      type: object
+      additionalProperties: false
+      required: [id, date, score, accuracy, timeTaken, difficulty, correctAnswer, submittedAnswer]
+      properties:
+        id:
+          type: string
+        date:
+          type: string
+          format: date-time
+        score:
+          type: integer
+          minimum: 0
+        accuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+        timeTaken:
+          type: integer
+          minimum: 0
+        difficulty:
+          $ref: '#/components/schemas/Difficulty'
+        correctAnswer:
+          type: integer
+        submittedAnswer:
+          type: integer
+
+    Dashboard:
+      type: object
+      additionalProperties: false
+      required: [rank, gamesPlayed, bestScore, averageAccuracy, streak, recentActivity]
+      properties:
+        rank:
+          type: integer
+          minimum: 1
+        gamesPlayed:
+          type: integer
+          minimum: 0
+        bestScore:
+          type: integer
+          minimum: 0
+        averageAccuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+        streak:
+          type: integer
+          minimum: 0
+        recentActivity:
+          type: array
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/GameHistory'
+
+    PlayerProfile:
+      type: object
+      additionalProperties: false
+      required: [user, rank, history, isFollowing]
+      properties:
+        user:
+          $ref: '#/components/schemas/PublicUser'
+        rank:
+          type: integer
+          minimum: 1
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameHistory'
+        isFollowing:
+          type: boolean
+
+    GameChallenge:
+      type: object
+      additionalProperties: false
+      required: [id, difficulty, count, numbers, startedAt, expiresAt]
+      properties:
+        id:
+          type: string
+        difficulty:
+          $ref: '#/components/schemas/Difficulty'
+        count:
+          type: integer
+          enum: [25, 65, 100]
+        numbers:
+          type: array
+          minItems: 25
+          maxItems: 100
+          items:
+            type: integer
+        startedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+
+    GameSubmission:
+      type: object
+      additionalProperties: false
+      required: [submittedAnswer, timeTaken]
+      properties:
+        submittedAnswer:
+          type: integer
+        timeTaken:
+          type: integer
+          minimum: 0
+          maximum: 3600
+
+    GameResult:
+      type: object
+      additionalProperties: false
+      required: [submittedAnswer, correctAnswer, difference, timeTaken, accuracy, pointsEarned, rankAchieved]
+      properties:
+        submittedAnswer:
+          type: integer
+        correctAnswer:
+          type: integer
+        difference:
+          type: integer
+          minimum: 0
+        timeTaken:
+          type: integer
+          minimum: 0
+        accuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+        pointsEarned:
+          type: integer
+          minimum: 0
+        rankAchieved:
+          type: integer
+          minimum: 1
+
+    ActivePlayer:
+      type: object
+      additionalProperties: false
+      required: [id, username, avatar, currentScore, difficulty, completed, total, elapsed, status, accuracy]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        avatar:
+          type: string
+        currentScore:
+          type: integer
+          minimum: 0
+        difficulty:
+          $ref: '#/components/schemas/Difficulty'
+        completed:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 1
+        elapsed:
+          type: integer
+          minimum: 0
+        status:
+          $ref: '#/components/schemas/PlayerStatus'
+        accuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+
+    Preferences:
+      type: object
+      additionalProperties: false
+      required: [matchNotifications]
+      properties:
+        matchNotifications:
+          type: boolean
+
+    PreferencesUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        matchNotifications:
+          type: boolean
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 6
+          maxLength: 128
+
+    SignupRequest:
+      type: object
+      additionalProperties: false
+      required: [username, email, password]
+      properties:
+        username:
+          type: string
+          minLength: 2
+          maxLength: 30
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 6
+          maxLength: 128
+
+    StartGameRequest:
+      type: object
+      additionalProperties: false
+      required: [difficulty, count]
+      properties:
+        difficulty:
+          $ref: '#/components/schemas/Difficulty'
+        count:
+          type: integer
+          enum: [25, 65, 100]
+          default: 65
+
+    Pagination:
+      type: object
+      additionalProperties: false
+      required: [limit, offset, total]
+      properties:
+        limit:
+          type: integer
+        offset:
+          type: integer
+        total:
+          type: integer
+
+    LeaderboardResponse:
+      type: object
+      additionalProperties: false
+      required: [period, entries, pagination, currentUserPosition]
+      properties:
+        period:
+          $ref: '#/components/schemas/LeaderboardPeriod'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LeaderboardEntry'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+        currentUserPosition:
+          type: integer
+          nullable: true
+
+    GameHistoryResponse:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameHistory'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    ActivePlayersResponse:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivePlayer'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    FollowingResponse:
+      type: object
+      additionalProperties: false
+      required: [playerIds]
+      properties:
+        playerIds:
+          type: array
+          items:
+            type: string
+
+    ValidationField:
+      type: object
+      additionalProperties: false
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          examples: [INVALID_REQUEST, UNAUTHORIZED, DUPLICATE_USERNAME]
+        message:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationField'
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing or invalid session
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Operation is not permitted
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Resource conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated session established
+          headers:
+            Set-Cookie:
+              description: HTTP-only secure MindSprint session cookie
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/signup:
+    post:
+      tags: [Auth]
+      summary: Create an account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+      responses:
+        '201':
+          description: Account created and session established
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      security:
+        - sessionCookie: []
+      summary: Log out
+      responses:
+        '204':
+          description: Session cleared
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Restore current session
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /dashboard:
+    get:
+      tags: [Dashboard]
+      security:
+        - sessionCookie: []
+      summary: Get dashboard metrics
+      responses:
+        '200':
+          description: Dashboard data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /users:
+    get:
+      tags: [Users]
+      security:
+        - sessionCookie: []
+      summary: List users
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicUser'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /users/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Users]
+      summary: Get public player profile
+      responses:
+        '200':
+          description: Public player
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /users/{userId}/stats:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Users]
+      summary: Get player profile, rank, and recent games
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Player profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerProfile'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /leaderboard:
+    get:
+      tags: [Leaderboard]
+      summary: Get deterministic leaderboard
+      parameters:
+        - name: period
+          in: query
+          schema:
+            $ref: '#/components/schemas/LeaderboardPeriod'
+        - name: search
+          in: query
+          description: Optional case-insensitive username search
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Ranked leaderboard
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LeaderboardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /me/following:
+    get:
+      tags: [Following]
+      security:
+        - sessionCookie: []
+      summary: Get followed player IDs
+      responses:
+        '200':
+          description: Followed player IDs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowingResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /users/{userId}/follow:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    put:
+      tags: [Following]
+      security:
+        - sessionCookie: []
+      summary: Follow a player
+      responses:
+        '204':
+          description: Follow relationship created or already exists
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Following]
+      security:
+        - sessionCookie: []
+      summary: Unfollow a player
+      responses:
+        '204':
+          description: Follow relationship removed or already absent
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /games:
+    post:
+      tags: [Games]
+      security:
+        - sessionCookie: []
+      summary: Start a server-owned arithmetic challenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartGameRequest'
+      responses:
+        '201':
+          description: Challenge created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameChallenge'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /games/{gameId}:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [Games]
+      security:
+        - sessionCookie: []
+      summary: Get challenge status without revealing additional backend secrets
+      responses:
+        '200':
+          description: Challenge
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameChallenge'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /games/{gameId}/submissions:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Games]
+      security:
+        - sessionCookie: []
+      summary: Submit one final answer
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSubmission'
+      responses:
+        '200':
+          description: Submission result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          description: Challenge expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /me/game-history:
+    get:
+      tags: [Games]
+      security:
+        - sessionCookie: []
+      summary: Get authenticated user's game history
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Game history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameHistoryResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /live/players:
+    get:
+      tags: [Live]
+      security:
+        - sessionCookie: []
+      summary: Get active players or simulated live snapshots
+      parameters:
+        - name: followingOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: Active player snapshots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivePlayersResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /live/players/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Live]
+      security:
+        - sessionCookie: []
+      summary: Get current live spectator snapshot
+      responses:
+        '200':
+          description: Active player snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivePlayer'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /me/preferences:
+    get:
+      tags: [Preferences]
+      security:
+        - sessionCookie: []
+      summary: Get preferences
+      responses:
+        '200':
+          description: Current preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [Preferences]
+      security:
+        - sessionCookie: []
+      summary: Update preferences
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreferencesUpdate'
+      responses:
+        '200':
+          description: Updated preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preferences'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /ws/live/players/{userId}:
+    get:
+      tags: [Live]
+      summary: WebSocket spectator event stream
+      description: |
+        Open a WebSocket connection to this path after authentication.
+        Use one JSON message per event. Core event types are:
+        `snapshot`, `progress`, `score`, `accuracy`, `elapsed`, `completed`, and `disconnected`.
+      x-websocket:
+        protocol: ws
+        requiresAuthentication: true
+        eventEnvelope:
+          required: [type, playerId, sequence, timestamp]
+          properties:
+            type:
+              type: string
+              enum: [snapshot, progress, score, accuracy, elapsed, completed, disconnected]
+            playerId:
+              type: string
+            sequence:
+              type: integer
+              minimum: 1
+            timestamp:
+              type: string
+              format: date-time
+            payload:
+              type: object
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '101':
+          description: WebSocket connection upgraded
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
