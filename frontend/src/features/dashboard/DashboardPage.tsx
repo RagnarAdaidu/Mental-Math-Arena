@@ -9,10 +9,17 @@ export function DashboardPage() {
   const { user } = useAuth()
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  useEffect(() => { api.getDashboard().then(setData).finally(() => setLoading(false)) }, [])
+  useEffect(() => {
+    api.getDashboard()
+      .then(setData)
+      .catch((requestError) => setError(requestError instanceof Error ? requestError.message : 'Could not load dashboard.'))
+      .finally(() => setLoading(false))
+  }, [])
 
   if (loading) return <div className="loading-state">Loading arena...</div>
+  if (error) return <div className="page"><div className="alert error" role="alert">{error}</div></div>
 
   const stats = [
     { label: 'Global rank', value: `#${data?.rank ?? '-'}`, icon: Crown, tone: 'violet' },

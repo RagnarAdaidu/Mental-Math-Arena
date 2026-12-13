@@ -1,57 +1,94 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './mockApi'
 
-describe('mock API', () => {
-  beforeEach(() => localStorage.clear())
+const user = {
+  id: 'demo', username: 'NovaMind', email: 'demo@mindsprint.com', avatar: 'NM',
+  totalPoints: 18420, gamesPlayed: 86, bestScore: 982, averageAccuracy: 94, streak: 12,
+}
 
-  it('logs in with demo credentials', async () => {
-    const user = await api.login('demo@mindsprint.com', 'demo123')
-    expect(user.username).toBe('NovaMind')
+function response(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as Response
+}
+
+describe('backend API adapter', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('uses the cookie session for login and restores it from the backend', async () => {
+    fetchMock.mockResolvedValueOnce(response(user)).mockResolvedValueOnce(response(user))
+
+    expect(await api.login(user.email, 'demo123')).toMatchObject({ id: 'demo' })
     expect(await api.getCurrentUser()).toMatchObject({ id: 'demo' })
+    expect(fetchMock.mock.calls[0][0]).toContain('/auth/login')
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'include', method: 'POST' })
+    expect(fetchMock.mock.calls[1][0]).toContain('/auth/me')
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ credentials: 'include' })
   })
 
-  it('rejects invalid credentials', async () => {
-    await expect(api.login('demo@mindsprint.com', 'wrong')).rejects.toThrow('Email or password')
+  it('returns null when the backend has no authenticated session', async () => {
+    fetchMock.mockResolvedValueOnce(response({ code: 'UNAUTHORIZED', message: 'Authentication is required.' }, 401))
+    await expect(api.getCurrentUser()).resolves.toBeNull()
   })
 
-  it('signs up and rejects duplicate username and email', async () => {
-    await expect(api.signup('NovaMind', 'new@example.com', 'secret1')).rejects.toThrow('username')
-    await expect(api.signup('NewPlayer', 'demo@mindsprint.com', 'secret1')).rejects.toThrow('email')
-    const user = await api.signup('NewPlayer', 'new@example.com', 'secret1')
-    expect(user.username).toBe('NewPlayer')
+  it('surfaces machine-readable backend errors to the UI', async () => {
+    fetchMock.mockResolvedValueOnce(response({ code: 'DUPLICATE_USERNAME', message: 'That username is already taken.' }, 409))
+    await expect(api.signup('NovaMind', 'new@example.com', 'secret1')).rejects.toThrow('That username is already taken.')
   })
 
-  it('follows and unfollows players and prevents self-follow', async () => {
-    await api.login('demo@mindsprint.com', 'demo123')
+  it('routes follow operations to the backend', async () => {
+    fetchMock.mockResolvedValueOnce(response(null, 204))
+      .mockResolvedValueOnce(response({ playerIds: ['u2'] }))
+      .mockResolvedValueOnce(response(null, 204))
+
     await api.followPlayer('u2')
-    await api.followPlayer('u2')
-    expect(await api.getFollowing()).toEqual(['u2'])
-    await expect(api.followPlayer('demo')).rejects.toThrow('yourself')
+    await expect(api.getFollowing()).resolves.toEqual(['u2'])
     await api.unfollowPlayer('u2')
-    expect(await api.getFollowing()).toEqual([])
+    expect(fetchMock.mock.calls.map(([url, init]) => [String(url), (init as RequestInit).method])).toEqual([
+      ['http://localhost:8000/users/u2/follow', 'PUT'],
+      ['http://localhost:8000/me/following', undefined],
+      ['http://localhost:8000/users/u2/follow', 'DELETE'],
+    ])
   })
 
-  it('generates and submits a game into history and updates leaderboard', async () => {
-    await api.login('demo@mindsprint.com', 'demo123')
-    const numbers = await api.startGame('easy', 25)
-    expect(numbers).toHaveLength(25)
-    const submitted = numbers.reduce((sum, number) => sum + number, 0)
-    const result = await api.submitGame(numbers, submitted, 20, 'easy')
-    expect(result.accuracy).toBe(100)
-    expect(result.difference).toBe(0)
-    expect(result.pointsEarned).toBeGreaterThan(0)
-    expect(await api.getGameHistory()).toHaveLength(1)
+  it('submits only the answer and time for a server-owned challenge', async () => {
+    const numbers = Array.from({ length: 25 }, (_, index) => index)
+    fetchMock.mockResolvedValueOnce(response({ id: 'challenge-1', numbers }))
+      .mockResolvedValueOnce(response({
+        submittedAnswer: 6, correctAnswer: 6, difference: 0, timeTaken: 20,
+        accuracy: 100, pointsEarned: 200, rankAchieved: 1,
+      }))
+
+    const challengeNumbers = await api.startGame('easy', 25)
+    await api.submitGame(challengeNumbers, 6, 20, 'easy')
+
+    expect(fetchMock.mock.calls[0][0]).toContain('/games')
+    const [submissionUrl, submissionInit] = fetchMock.mock.calls[1] as [string, RequestInit]
+    expect(submissionUrl).toContain('/games/challenge-1/submissions')
+    expect(JSON.parse(String(submissionInit.body))).toEqual({ submittedAnswer: 6, timeTaken: 20 })
+    expect(new Headers(submissionInit.headers).has('Idempotency-Key')).toBe(true)
+    expect(String(submissionInit.body)).not.toContain('numbers')
+    expect(submissionInit).toMatchObject({ credentials: 'include' })
   })
 
-  it('returns deterministic correctly sorted leaderboard entries', async () => {
-    const leaderboard = await api.getLeaderboard('global')
-    expect(leaderboard[0].username).toBe('NovaMind')
-    expect(leaderboard.every((entry, index) => index === 0 || leaderboard[index - 1].totalPoints >= entry.totalPoints)).toBe(true)
+  it('unwraps the OpenAPI leaderboard response', async () => {
+    fetchMock.mockResolvedValueOnce(response({ period: 'global', entries: [{ id: 'demo' }], pagination: {}, currentUserPosition: 1 }))
+    await expect(api.getLeaderboard('global')).resolves.toEqual([{ id: 'demo' }])
   })
 
-  it('logs out and clears the current session', async () => {
-    await api.login('demo@mindsprint.com', 'demo123')
+  it('logs out through the backend session endpoint', async () => {
+    fetchMock.mockResolvedValueOnce(response(null, 204))
     await api.logout()
-    expect(await api.getCurrentUser()).toBeNull()
+    expect(fetchMock.mock.calls[0][0]).toContain('/auth/logout')
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'include', method: 'POST' })
   })
 })

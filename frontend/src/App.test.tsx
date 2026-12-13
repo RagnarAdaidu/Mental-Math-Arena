@@ -1,9 +1,43 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App'
 
-beforeEach(() => { localStorage.clear(); window.history.pushState({}, '', '/login') })
+const { apiMocks, session } = vi.hoisted(() => ({
+  session: { user: null as null | { id: string; username: string; email: string; avatar: string; totalPoints: number; gamesPlayed: number; bestScore: number; averageAccuracy: number; streak: number } },
+  apiMocks: {
+    getCurrentUser: vi.fn(),
+    login: vi.fn(),
+    signup: vi.fn(),
+    logout: vi.fn(),
+    getDashboard: vi.fn(),
+  },
+}))
+
+vi.mock('./api/mockApi', () => apiMocks)
+
+const demoUser = {
+  id: 'demo', username: 'NovaMind', email: 'demo@mindsprint.com', avatar: 'NM',
+  totalPoints: 18420, gamesPlayed: 86, bestScore: 982, averageAccuracy: 94, streak: 12,
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  session.user = null
+  window.history.pushState({}, '', '/login')
+  apiMocks.getCurrentUser.mockImplementation(async () => session.user)
+  apiMocks.login.mockImplementation(async () => {
+    session.user = demoUser
+    return demoUser
+  })
+  apiMocks.signup.mockImplementation(async (username: string, email: string) => {
+    const user = { ...demoUser, id: 'new-user', username, email, totalPoints: 0, gamesPlayed: 0, bestScore: 0, averageAccuracy: 0, streak: 0 }
+    session.user = user
+    return user
+  })
+  apiMocks.logout.mockImplementation(async () => { session.user = null })
+  apiMocks.getDashboard.mockResolvedValue({ rank: 1, gamesPlayed: 0, bestScore: 0, averageAccuracy: 0, streak: 0, recentActivity: [] })
+})
 
 describe('application routes and authentication', () => {
   it('logs in through the demo account and renders the dashboard', async () => {

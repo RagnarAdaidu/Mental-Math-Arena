@@ -8,13 +8,14 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "argon2-cffi>=23.1.0",
     "fastapi>=0.165.2",
     "pydantic>=2.14.4",
     "uvicorn[standard]>=0.56.0",
 ]
 
 [project.scripts]
-backend = "backend:main"
+backend = "backend.main:run"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
@@ -26,3 +27,9 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
 ]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff.lint.per-file-ignores]
+"src/backend/main.py" = ["B008"]

@@ -4,13 +4,25 @@ export interface User {
   id: string
   username: string
   email: string
-  password: string
   avatar: string
   totalPoints: number
   gamesPlayed: number
   bestScore: number
   averageAccuracy: number
   streak: number
+}
+
+export type PublicUser = Omit<User, 'email'>
+
+export interface PlayerProfile {
+  user: PublicUser
+  rank: number
+  history: GameHistory[]
+  isFollowing: boolean
+}
+
+export interface Preferences {
+  matchNotifications: boolean
 }
 
 export interface GameHistory {

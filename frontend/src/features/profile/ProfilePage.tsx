@@ -2,24 +2,29 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Crown, Gamepad2, Target, Trophy, UserPlus, UserCheck } from 'lucide-react'
 import * as api from '../../api/mockApi'
-import type { GameHistory, User } from '../../api/types'
+import type { GameHistory, PublicUser } from '../../api/types'
 import { useAuth } from '../auth/AuthContext'
 
 export function ProfilePage() {
   const { id } = useParams()
   const { user: currentUser } = useAuth()
-  const [profile, setProfile] = useState<User | null>(null)
+  const [profile, setProfile] = useState<PublicUser | null>(null)
   const [history, setHistory] = useState<GameHistory[]>([])
   const [following, setFollowing] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     const profileId = id ?? currentUser?.id
     if (!profileId) return
+    setLoading(true)
+    setError('')
     Promise.all([api.getPlayerStats(profileId), api.getFollowing()]).then(([stats, ids]) => {
       if (stats) { setProfile(stats.user); setHistory(stats.history) }
       setFollowing(ids.includes(profileId)); setLoading(false)
-    })
+    }).catch((requestError) => {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load player profile.')
+    }).finally(() => setLoading(false))
   }, [id, currentUser?.id])
 
   const toggleFollow = async () => {
@@ -30,6 +35,7 @@ export function ProfilePage() {
   }
 
   if (loading) return <div className="loading-state">Loading profile...</div>
+  if (error) return <div className="page"><div className="alert error" role="alert">{error}</div></div>
   if (!profile) return <div className="empty-state">Player not found.</div>
 
   return <div className="page"><section className="profile-hero"><div className="avatar profile-avatar">{profile.avatar}</div><div className="profile-name"><p className="eyebrow">Player profile</p><h1>{profile.username}</h1><span>{profile.id === currentUser?.id ? 'Your profile' : 'Arena competitor'}</span></div>{profile.id !== currentUser?.id && <button className="secondary-button" onClick={() => void toggleFollow()}>{following ? <UserCheck size={17}/> : <UserPlus size={17}/>} {following ? 'Following' : 'Follow'}</button>}</section>

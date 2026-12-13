@@ -1,6 +1,6 @@
 # MindSprint - Mental Math Arena
 
-A standalone dark-themed mental arithmetic game with mock authentication, leaderboards, player profiles, following, and live spectator simulations.
+A standalone mental arithmetic game with cookie-based authentication, leaderboards, player profiles, following, and backend-driven live spectator updates.
 
 ## Stack
 
@@ -19,6 +19,7 @@ npm run dev
 ```
 
 Open the URL printed by Vite, typically `http://localhost:5173`.
+The frontend connects to the FastAPI backend at `http://localhost:8000` by default. Set `VITE_API_BASE_URL` to override it.
 
 ## Demo account
 
@@ -34,6 +35,6 @@ npm run build
 
 ## Architecture
 
-Backend-facing operations are centralized in `src/api/mockApi.ts`. Components do not access browser storage directly. Challenge generation and score calculations live in `src/game/utils.ts`.
+Backend-facing operations are centralized in `src/api/backendApi.ts`; `src/api/mockApi.ts` remains as a compatibility re-export for existing feature imports. Requests include credentials so the backend's HTTP-only session cookie is used. Components do not access browser storage for backend state.
 
-All users, sessions, game history, leaderboard entries, and following relationships are persisted in localStorage through the mock API. The spectator page is a clearly simulated live experience, not a real multiplayer connection.
+The backend owns users, sessions, game history, leaderboard scores, following relationships, preferences, and challenge numbers. Live spectator state is received over the authenticated backend WebSocket.

@@ -104,8 +104,35 @@ components:
           minimum: 0
 
     PublicUser:
-      allOf:
-        - $ref: '#/components/schemas/User'
+      type: object
+      additionalProperties: false
+      required: [id, username, avatar, totalPoints, gamesPlayed, bestScore, averageAccuracy, streak]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+          minLength: 2
+          maxLength: 30
+        avatar:
+          type: string
+          maxLength: 8
+        totalPoints:
+          type: integer
+          minimum: 0
+        gamesPlayed:
+          type: integer
+          minimum: 0
+        bestScore:
+          type: integer
+          minimum: 0
+        averageAccuracy:
+          type: integer
+          minimum: 0
+          maximum: 100
+        streak:
+          type: integer
+          minimum: 0
 
     LeaderboardEntry:
       type: object

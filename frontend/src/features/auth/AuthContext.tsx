@@ -17,7 +17,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    api.getCurrentUser().then((current) => setUser(current)).finally(() => setLoading(false))
+    api.getCurrentUser().then((current) => setUser(current)).catch(() => setUser(null)).finally(() => setLoading(false))
   }, [])
 
   const login = async (email: string, password: string) => setUser(await api.login(email, password))

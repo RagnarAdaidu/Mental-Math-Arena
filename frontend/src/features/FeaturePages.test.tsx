@@ -6,6 +6,7 @@ import { LeaderboardPage } from './leaderboard/LeaderboardPage'
 import { WatchingPage, SpectatorPage } from './watching/WatchingPage'
 import { ProfilePage } from './profile/ProfilePage'
 import { SettingsPage } from './profile/SettingsPage'
+import type { ActivePlayer } from '../api/types'
 
 const apiMocks = vi.hoisted(() => ({
   getLeaderboard: vi.fn(),
@@ -14,6 +15,9 @@ const apiMocks = vi.hoisted(() => ({
   unfollowPlayer: vi.fn(),
   getActivePlayers: vi.fn(),
   getPlayerStats: vi.fn(),
+  getLivePlayerSocketUrl: vi.fn(),
+  getPreferences: vi.fn(),
+  updatePreferences: vi.fn(),
 }))
 
 vi.mock('../api/mockApi', () => apiMocks)
@@ -31,6 +35,23 @@ const activePlayers = [
   { id: 'u3', username: 'VectorVee', avatar: 'VV', currentScore: 566, difficulty: 'hard' as const, completed: 24, total: 65, elapsed: 46, status: 'Playing' as const, accuracy: 84 },
 ]
 
+class MockWebSocket {
+  static instances: MockWebSocket[] = []
+  onmessage: ((event: MessageEvent) => void) | null = null
+  onerror: ((event: Event) => void) | null = null
+  close = vi.fn()
+  readonly url: string
+
+  constructor(url: string) {
+    this.url = url
+    MockWebSocket.instances.push(this)
+  }
+
+  emit(payload: ActivePlayer, sequence = 1) {
+    this.onmessage?.({ data: JSON.stringify({ type: 'snapshot', sequence, payload }) } as MessageEvent)
+  }
+}
+
 describe('leaderboard, following, profile, and settings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -39,6 +60,10 @@ describe('leaderboard, following, profile, and settings', () => {
     apiMocks.followPlayer.mockResolvedValue(undefined)
     apiMocks.unfollowPlayer.mockResolvedValue(undefined)
     apiMocks.getActivePlayers.mockResolvedValue(activePlayers)
+    apiMocks.getLivePlayerSocketUrl.mockReturnValue('ws://localhost:8000/ws/live/players/u2')
+    apiMocks.getPreferences.mockResolvedValue({ matchNotifications: true })
+    apiMocks.updatePreferences.mockImplementation(async (preferences) => preferences)
+    MockWebSocket.instances = []
   })
 
   it('searches players and highlights the current user', async () => {
@@ -80,7 +105,7 @@ describe('leaderboard, following, profile, and settings', () => {
   it('renders a profile and allows follow/unfollow', async () => {
     const user = userEvent.setup()
     apiMocks.getPlayerStats.mockResolvedValue({
-      user: { id: 'u2', username: 'CipherFox', email: 'cipher@example.com', password: 'demo123', avatar: 'CF', totalPoints: 17640, gamesPlayed: 79, bestScore: 956, averageAccuracy: 92, streak: 8 },
+      user: { id: 'u2', username: 'CipherFox', avatar: 'CF', totalPoints: 17640, gamesPlayed: 79, bestScore: 956, averageAccuracy: 92, streak: 8 },
       history: [],
     })
     apiMocks.getFollowing.mockResolvedValue([])
@@ -103,18 +128,25 @@ describe('leaderboard, following, profile, and settings', () => {
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
 
     await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(apiMocks.updatePreferences).toHaveBeenCalledWith({ matchNotifications: false }))
     expect(screen.getByText('Settings saved.')).toBeInTheDocument()
   })
 
-  it('advances and completes a spectator simulation with cleaned timer', async () => {
-    vi.useFakeTimers()
-    apiMocks.getActivePlayers.mockResolvedValue([{ ...activePlayers[0], completed: 61 }])
+  it('uses server snapshots and completion events in spectator mode', async () => {
+    vi.stubGlobal('WebSocket', MockWebSocket)
 
-    render(<MemoryRouter initialEntries={['/watch/u2']}><Routes><Route path="/watch/:id" element={<SpectatorPage />} /></Routes></MemoryRouter>)
-    await act(async () => {})
+    const view = render(<MemoryRouter initialEntries={['/watch/u2']}><Routes><Route path="/watch/:id" element={<SpectatorPage />} /></Routes></MemoryRouter>)
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1))
+    await act(async () => MockWebSocket.instances[0].emit(activePlayers[0]))
+    expect(await screen.findByRole('heading', { name: 'CipherFox' })).toBeInTheDocument()
 
-    await act(async () => { vi.advanceTimersByTime(2400) })
+    await act(async () => {
+      MockWebSocket.instances[0].emit({ ...activePlayers[0], currentScore: 900, completed: 65, status: 'Completed' }, 2)
+      MockWebSocket.instances[0].emit({ ...activePlayers[0], currentScore: 1 }, 1)
+    })
     expect(screen.getByText('Challenge complete')).toBeInTheDocument()
-    vi.useRealTimers()
+    expect(screen.getByText('Final score: 900')).toBeInTheDocument()
+    view.unmount()
+    expect(MockWebSocket.instances[0].close).toHaveBeenCalled()
   })
 })
