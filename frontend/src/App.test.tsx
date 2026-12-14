@@ -16,9 +16,9 @@ const { apiMocks, session } = vi.hoisted(() => ({
 
 vi.mock('./api/mockApi', () => apiMocks)
 
-const demoUser = {
-  id: 'demo', username: 'NovaMind', email: 'demo@mindsprint.com', avatar: 'NM',
-  totalPoints: 18420, gamesPlayed: 86, bestScore: 982, averageAccuracy: 94, streak: 12,
+const testUser = {
+  id: 'user-1', username: 'TestPlayer', email: 'test-player@example.com', avatar: 'TP',
+  totalPoints: 0, gamesPlayed: 0, bestScore: 0, averageAccuracy: 0, streak: 0,
 }
 
 beforeEach(() => {
@@ -27,11 +27,11 @@ beforeEach(() => {
   window.history.pushState({}, '', '/login')
   apiMocks.getCurrentUser.mockImplementation(async () => session.user)
   apiMocks.login.mockImplementation(async () => {
-    session.user = demoUser
-    return demoUser
+    session.user = testUser
+    return testUser
   })
   apiMocks.signup.mockImplementation(async (username: string, email: string) => {
-    const user = { ...demoUser, id: 'new-user', username, email, totalPoints: 0, gamesPlayed: 0, bestScore: 0, averageAccuracy: 0, streak: 0 }
+    const user = { ...testUser, id: 'new-user', username, email }
     session.user = user
     return user
   })
@@ -40,12 +40,14 @@ beforeEach(() => {
 })
 
 describe('application routes and authentication', () => {
-  it('logs in through the demo account and renders the dashboard', async () => {
+  it('logs in to an account and renders the dashboard', async () => {
     render(<App />)
     const user = userEvent.setup()
     await screen.findByRole('heading', { name: 'Enter the arena' })
-    await user.click(screen.getByRole('button', { name: 'Try demo account' }))
-    expect(await screen.findByRole('heading', { name: /Welcome back, NovaMind/ })).toBeInTheDocument()
+    await user.type(screen.getByPlaceholderText('you@example.com'), testUser.email)
+    await user.type(screen.getByPlaceholderText('Your password'), 'test-password')
+    await user.click(screen.getByRole('button', { name: 'Log in' }))
+    expect(await screen.findByRole('heading', { name: /Welcome back, TestPlayer/ })).toBeInTheDocument()
   })
 
   it('redirects unauthenticated users to login', async () => {
@@ -58,8 +60,10 @@ describe('application routes and authentication', () => {
     render(<App />)
     const user = userEvent.setup()
     await screen.findByRole('heading', { name: 'Enter the arena' })
-    await user.click(screen.getByRole('button', { name: 'Try demo account' }))
-    await screen.findByRole('heading', { name: /Welcome back, NovaMind/ })
+    await user.type(screen.getByPlaceholderText('you@example.com'), testUser.email)
+    await user.type(screen.getByPlaceholderText('Your password'), 'test-password')
+    await user.click(screen.getByRole('button', { name: 'Log in' }))
+    await screen.findByRole('heading', { name: /Welcome back, TestPlayer/ })
     await user.click(screen.getByRole('button', { name: 'Logout' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Enter the arena' })).toBeInTheDocument())
   })
@@ -91,13 +95,15 @@ describe('application routes and authentication', () => {
     const firstApp = render(<App />)
     const user = userEvent.setup()
     await screen.findByRole('heading', { name: 'Enter the arena' })
-    await user.click(screen.getByRole('button', { name: 'Try demo account' }))
-    await screen.findByRole('heading', { name: /Welcome back, NovaMind/ })
+    await user.type(screen.getByPlaceholderText('you@example.com'), testUser.email)
+    await user.type(screen.getByPlaceholderText('Your password'), 'test-password')
+    await user.click(screen.getByRole('button', { name: 'Log in' }))
+    await screen.findByRole('heading', { name: /Welcome back, TestPlayer/ })
 
-    expect(screen.getByRole('heading', { name: /Welcome back, NovaMind/ })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /Welcome back, TestPlayer/ })).toBeInTheDocument()
 
     firstApp.unmount()
     render(<App />)
-    expect(await screen.findByRole('heading', { name: /Welcome back, NovaMind/ })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /Welcome back, TestPlayer/ })).toBeInTheDocument()
   })
 })

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './mockApi'
 
 const user = {
-  id: 'demo', username: 'NovaMind', email: 'demo@mindsprint.com', avatar: 'NM',
-  totalPoints: 18420, gamesPlayed: 86, bestScore: 982, averageAccuracy: 94, streak: 12,
+  id: 'user-1', username: 'TestPlayer', email: 'test-player@example.com', avatar: 'TP',
+  totalPoints: 0, gamesPlayed: 0, bestScore: 0, averageAccuracy: 0, streak: 0,
 }
 
 function response(body: unknown, status = 200): Response {
@@ -27,8 +27,8 @@ describe('backend API adapter', () => {
   it('uses the cookie session for login and restores it from the backend', async () => {
     fetchMock.mockResolvedValueOnce(response(user)).mockResolvedValueOnce(response(user))
 
-    expect(await api.login(user.email, 'demo123')).toMatchObject({ id: 'demo' })
-    expect(await api.getCurrentUser()).toMatchObject({ id: 'demo' })
+    expect(await api.login(user.email, 'test-password')).toMatchObject({ id: 'user-1' })
+    expect(await api.getCurrentUser()).toMatchObject({ id: 'user-1' })
     expect(fetchMock.mock.calls[0][0]).toContain('/auth/login')
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'include', method: 'POST' })
     expect(fetchMock.mock.calls[1][0]).toContain('/auth/me')
@@ -42,7 +42,7 @@ describe('backend API adapter', () => {
 
   it('surfaces machine-readable backend errors to the UI', async () => {
     fetchMock.mockResolvedValueOnce(response({ code: 'DUPLICATE_USERNAME', message: 'That username is already taken.' }, 409))
-    await expect(api.signup('NovaMind', 'new@example.com', 'secret1')).rejects.toThrow('That username is already taken.')
+    await expect(api.signup('TestPlayer', 'new@example.com', 'secret1')).rejects.toThrow('That username is already taken.')
   })
 
   it('routes follow operations to the backend', async () => {
@@ -81,8 +81,8 @@ describe('backend API adapter', () => {
   })
 
   it('unwraps the OpenAPI leaderboard response', async () => {
-    fetchMock.mockResolvedValueOnce(response({ period: 'global', entries: [{ id: 'demo' }], pagination: {}, currentUserPosition: 1 }))
-    await expect(api.getLeaderboard('global')).resolves.toEqual([{ id: 'demo' }])
+    fetchMock.mockResolvedValueOnce(response({ period: 'global', entries: [{ id: 'user-1' }], pagination: {}, currentUserPosition: 1 }))
+    await expect(api.getLeaderboard('global')).resolves.toEqual([{ id: 'user-1' }])
   })
 
   it('logs out through the backend session endpoint', async () => {

@@ -2,9 +2,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.testclient import WebSocketDisconnect
 
-from backend.infrastructure.mock_database import database
+from backend.infrastructure.models import GameChallenge, LivePlayerSession
 from backend.main import app
 
 
@@ -54,16 +55,28 @@ def test_signup_rejects_duplicate_email_and_username(client) -> None:
 
 def test_login_logout_and_session_restoration(client) -> None:
     invalid = client.post(
-        "/auth/login", json={"email": "demo@mindsprint.com", "password": "wrongpass"}
+        "/auth/login",
+        json={"email": "test-player@example.com", "password": "wrongpass"},
     )
     assert invalid.status_code == 401
+    created = client.post(
+        "/auth/signup",
+        json={
+            "username": "LoginPlayer",
+            "email": "test-player@example.com",
+            "password": "test-password",
+        },
+    )
+    assert created.status_code == 201
+    client.post("/auth/logout")
     assert (
         client.post(
-            "/auth/login", json={"email": "demo@mindsprint.com", "password": "demo123"}
+            "/auth/login",
+            json={"email": "test-player@example.com", "password": "test-password"},
         ).status_code
         == 200
     )
-    assert client.get("/auth/me").json()["email"] == "demo@mindsprint.com"
+    assert client.get("/auth/me").json()["email"] == "test-player@example.com"
     assert client.post("/auth/logout").status_code == 204
     assert client.get("/auth/me").status_code == 401
 
@@ -102,6 +115,43 @@ def test_game_submission_is_server_calculated_and_idempotent(
     )
 
 
+def test_failed_submission_commit_rolls_back_game_and_score(
+    authenticated_client,
+) -> None:
+    challenge = authenticated_client.post(
+        "/games", json={"difficulty": "easy", "count": 25}
+    ).json()
+
+    class FailedCommitSession(Session):
+        def commit(self) -> None:
+            raise RuntimeError("simulated commit failure")
+
+    normal_factory = app.state.session_factory
+    app.state.session_factory = sessionmaker(
+        bind=app.state.engine,
+        class_=FailedCommitSession,
+        expire_on_commit=False,
+    )
+    try:
+        with pytest.raises(RuntimeError, match="simulated commit failure"):
+            authenticated_client.post(
+                f"/games/{challenge['id']}/submissions",
+                json={"submittedAnswer": sum(challenge["numbers"]), "timeTaken": 20},
+            )
+    finally:
+        app.state.session_factory = normal_factory
+
+    assert authenticated_client.get("/dashboard").json()["gamesPlayed"] == 0
+    assert (
+        authenticated_client.get("/me/game-history").json()["pagination"]["total"] == 0
+    )
+    retry = authenticated_client.post(
+        f"/games/{challenge['id']}/submissions",
+        json={"submittedAnswer": sum(challenge["numbers"]), "timeTaken": 20},
+    )
+    assert retry.status_code == 200
+
+
 def test_challenge_expiry_ownership_and_client_numbers(authenticated_client) -> None:
     challenge = authenticated_client.post(
         "/games", json={"difficulty": "medium", "count": 25}
@@ -126,9 +176,10 @@ def test_challenge_expiry_ownership_and_client_numbers(authenticated_client) -> 
             == 404
         )
 
-    database.challenges[challenge_id]["expiresAt"] = (
-        datetime.now(UTC) - timedelta(seconds=1)
-    ).isoformat()
+    with app.state.session_factory() as session:
+        stored_challenge = session.get(GameChallenge, challenge_id)
+        stored_challenge.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
     expired = authenticated_client.post(
         f"/games/{challenge_id}/submissions",
         json={"submittedAnswer": 10, "timeTaken": 10},
@@ -151,11 +202,27 @@ def test_submission_rejects_client_supplied_numbers(authenticated_client) -> Non
 def test_public_user_hides_email_and_follow_preferences_persist(
     authenticated_client,
 ) -> None:
-    public = authenticated_client.get("/users/u2")
+    target = authenticated_client.post(
+        "/auth/signup",
+        json={
+            "username": "FollowTarget",
+            "email": "target@example.com",
+            "password": "test-password",
+        },
+    )
+    target_id = target.json()["id"]
+    authenticated_client.post("/auth/logout")
+    authenticated_client.post(
+        "/auth/login",
+        json={"email": "test-player@example.com", "password": "test-password"},
+    )
+    public = authenticated_client.get(f"/users/{target_id}")
     assert public.status_code == 200
     assert "email" not in public.json()
-    assert authenticated_client.put("/users/u2/follow").status_code == 204
-    assert authenticated_client.get("/me/following").json() == {"playerIds": ["u2"]}
+    assert authenticated_client.put(f"/users/{target_id}/follow").status_code == 204
+    assert authenticated_client.get("/me/following").json() == {
+        "playerIds": [target_id]
+    }
     assert authenticated_client.patch(
         "/me/preferences", json={"matchNotifications": False}
     ).json() == {"matchNotifications": False}
@@ -167,10 +234,15 @@ def test_public_user_hides_email_and_follow_preferences_persist(
 def test_leaderboard_and_live_snapshot_are_available(authenticated_client) -> None:
     board = authenticated_client.get("/leaderboard?period=global&limit=2")
     assert board.status_code == 200
-    assert len(board.json()["entries"]) == 2
+    assert len(board.json()["entries"]) == 1
+    current_user = authenticated_client.get("/auth/me").json()
+    challenge = authenticated_client.post(
+        "/games", json={"difficulty": "easy", "count": 25}
+    )
+    assert challenge.status_code == 201
     live = authenticated_client.get("/live/players")
     assert live.status_code == 200
-    assert live.json()["items"]
+    assert [player["id"] for player in live.json()["items"]] == [current_user["id"]]
     assert set(live.json()["items"][0]) == {
         "id",
         "username",
@@ -185,11 +257,30 @@ def test_leaderboard_and_live_snapshot_are_available(authenticated_client) -> No
     }
 
 
+def test_live_player_discovery_prunes_expired_leases(authenticated_client) -> None:
+    player_id = authenticated_client.get("/auth/me").json()["id"]
+    authenticated_client.post("/games", json={"difficulty": "easy", "count": 25})
+    with app.state.session_factory() as session:
+        active = session.get(LivePlayerSession, player_id)
+        active.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    response = authenticated_client.get("/live/players")
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    with app.state.session_factory() as session:
+        assert session.get(LivePlayerSession, player_id) is None
+
+
 def test_websocket_requires_session_and_sends_snapshot(authenticated_client) -> None:
-    with authenticated_client.websocket_connect("/ws/live/players/u2") as websocket:
+    player = authenticated_client.get("/auth/me").json()
+    authenticated_client.post("/games", json={"difficulty": "medium", "count": 25})
+    with authenticated_client.websocket_connect(
+        f"/ws/live/players/{player['id']}"
+    ) as websocket:
         event = websocket.receive_json()
         assert event["type"] == "snapshot"
-        assert event["playerId"] == "u2"
+        assert event["playerId"] == player["id"]
         assert event["sequence"] >= 1
 
 
@@ -202,10 +293,13 @@ def test_websocket_rejects_anonymous_connection(client) -> None:
 
 
 def test_websocket_receives_submission_events(authenticated_client) -> None:
+    player = authenticated_client.get("/auth/me").json()
     challenge = authenticated_client.post(
         "/games", json={"difficulty": "easy", "count": 25}
     ).json()
-    with authenticated_client.websocket_connect("/ws/live/players/demo") as websocket:
+    with authenticated_client.websocket_connect(
+        f"/ws/live/players/{player['id']}"
+    ) as websocket:
         assert websocket.receive_json()["type"] == "snapshot"
         authenticated_client.post(
             f"/games/{challenge['id']}/submissions",

@@ -4,7 +4,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
 
 from fastapi import (
     Depends,
@@ -21,6 +20,9 @@ from fastapi import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from backend.api.schemas import (
     AuthenticatedUser,
@@ -40,34 +42,90 @@ from backend.core.config import (
 )
 from backend.core.security import hash_password, secure_cookies, verify_password
 from backend.domain.game_rules import accuracy_for, generate_numbers, score_for
-from backend.infrastructure.mock_database import MockDatabase, database
+from backend.infrastructure.database import SessionFactory, engine, get_session
+from backend.infrastructure.models import (
+    Follow,
+    GameChallenge,
+    GameHistory,
+    LeaderboardSnapshot,
+    LivePlayerSession,
+    User,
+    UserPreference,
+    UserSession,
+)
+from backend.infrastructure.models import GameSubmission as GameSubmissionRecord
 
 
 def api_error(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-def _public_user(user: dict[str, Any]) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in user.items()
-        if key not in {"email", "password_hash"}
+def _public_user(user: User, include_email: bool = False) -> dict[str, Any]:
+    public = {
+        "id": user.id,
+        "username": user.username,
+        "avatar": user.avatar,
+        "totalPoints": user.total_points,
+        "gamesPlayed": user.games_played,
+        "bestScore": user.best_score,
+        "averageAccuracy": user.average_accuracy,
+        "streak": user.streak,
     }
+    if include_email:
+        public["email"] = user.email
+    return public
 
 
-def _rank(db: MockDatabase, user_id: str) -> int:
-    return next(
-        (
-            index
-            for index, entry in enumerate(db.leaderboard(), start=1)
-            if entry["id"] == user_id
+def _rank(session: Session, user_id: str) -> int:
+    users = session.scalars(select(User)).all()
+    users = sorted(
+        users,
+        key=lambda item: (
+            -item.total_points,
+            -item.average_accuracy,
+            item.username.casefold(),
         ),
-        len(db.users) + 1,
+    )
+    return next(
+        (index for index, item in enumerate(users, start=1) if item.id == user_id),
+        len(users) + 1,
     )
 
 
 def _pagination(limit: int, offset: int, total: int) -> dict[str, int]:
     return {"limit": limit, "offset": offset, "total": total}
+
+
+def _utc_iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+def _history_entry(entry: GameHistory) -> dict[str, Any]:
+    return {
+        "id": entry.id,
+        "date": _utc_iso(entry.played_at),
+        "score": entry.score,
+        "accuracy": entry.accuracy,
+        "timeTaken": entry.time_taken,
+        "difficulty": entry.difficulty,
+        "correctAnswer": entry.correct_answer,
+        "submittedAnswer": entry.submitted_answer,
+    }
+
+
+def _active_player(session: Session, user_id: str) -> dict[str, Any] | None:
+    active = session.get(LivePlayerSession, user_id)
+    if active is None:
+        return None
+    expires_at = active.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        session.delete(active)
+        return None
+    return dict(active.payload)
 
 
 class LiveConnections:
@@ -125,12 +183,15 @@ class LiveConnections:
 async def lifespan(app: FastAPI):
     yield
     await app.state.live_connections.clear()
+    if app.state.engine is engine:
+        app.state.engine.dispose()
 
 
 app = FastAPI(
     title="MindSprint Mental Math Arena API", version="1.0.0", lifespan=lifespan
 )
-app.state.database = database
+app.state.engine = engine
+app.state.session_factory = SessionFactory
 app.state.live_connections = LiveConnections()
 app.add_middleware(
     CORSMiddleware,
@@ -186,23 +247,39 @@ async def validation_error_handler(
     )
 
 
-def require_user(request: Request) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
+def require_user(request: Request, session: Session = Depends(get_session)) -> User:
     token = request.cookies.get(SESSION_COOKIE_NAME)
-    with db.lock:
-        user_id = db.sessions.get(token or "")
-        user = db.users.get(user_id or "")
-        if user is None:
-            raise api_error(401, "UNAUTHORIZED", "Authentication is required.")
-        return user
+    stored_session = session.get(UserSession, token or "")
+    if stored_session is None:
+        raise api_error(401, "UNAUTHORIZED", "Authentication is required.")
+    expires_at = stored_session.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        session.delete(stored_session)
+        session.commit()
+        raise api_error(401, "UNAUTHORIZED", "Authentication is required.")
+    user = session.get(User, stored_session.user_id)
+    if user is None:
+        raise api_error(401, "UNAUTHORIZED", "Authentication is required.")
+    return user
 
 
-def optional_user(request: Request) -> dict[str, Any] | None:
-    db: MockDatabase = request.app.state.database
+def optional_user(
+    request: Request, session: Session = Depends(get_session)
+) -> User | None:
     token = request.cookies.get(SESSION_COOKIE_NAME)
-    with db.lock:
-        user_id = db.sessions.get(token or "")
-        return db.users.get(user_id or "")
+    stored_session = session.get(UserSession, token or "")
+    if stored_session is None:
+        return None
+    expires_at = stored_session.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        session.delete(stored_session)
+        session.commit()
+        return None
+    return session.get(User, stored_session.user_id)
 
 
 def _set_session(response: Response, token: str) -> None:
@@ -223,8 +300,11 @@ def health() -> dict[str, str]:
 
 
 @app.post("/auth/signup", status_code=201, response_model=AuthenticatedUser)
-def signup(body: SignupRequest, response: Response, request: Request) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
+def signup(
+    body: SignupRequest,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
     username = body.username.strip()
     email = body.email.strip().lower()
     if len(username) < 2:
@@ -233,54 +313,76 @@ def signup(body: SignupRequest, response: Response, request: Request) -> dict[st
             "INVALID_REQUEST",
             "Username must contain at least two non-space characters.",
         )
-    with db.lock:
-        if any(
-            user["email"].casefold() == email.casefold() for user in db.users.values()
-        ):
-            raise api_error(409, "DUPLICATE_EMAIL", "That email is already registered.")
-        if any(
-            user["username"].casefold() == username.casefold()
-            for user in db.users.values()
-        ):
+    if session.scalar(select(User.id).where(User.email == email)):
+        raise api_error(409, "DUPLICATE_EMAIL", "That email is already registered.")
+    normalized_username = username.casefold()
+    if session.scalar(
+        select(User.id).where(User.username_normalized == normalized_username)
+    ):
+        raise api_error(409, "DUPLICATE_USERNAME", "That username is already taken.")
+    user = User(
+        username=username,
+        username_normalized=normalized_username,
+        email=email,
+        password_hash=hash_password(body.password),
+        avatar=username[:2].upper(),
+        created_at=datetime.now(UTC),
+    )
+    session.add(user)
+    session.flush()
+    session.add(UserPreference(user_id=user.id, match_notifications=True))
+    stored_session = UserSession(
+        user_id=user.id,
+        expires_at=datetime.now(UTC) + timedelta(seconds=SESSION_MAX_AGE_SECONDS),
+    )
+    session.add(stored_session)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        if session.scalar(select(User.id).where(User.email == email)):
             raise api_error(
-                409, "DUPLICATE_USERNAME", "That username is already taken."
-            )
-        user = db.add_user(username, email, hash_password(body.password))
-        token = db.create_session(user["id"])
-    _set_session(response, token)
-    return db.public_user(user)
+                409, "DUPLICATE_EMAIL", "That email is already registered."
+            ) from None
+        raise api_error(
+            409, "DUPLICATE_USERNAME", "That username is already taken."
+        ) from None
+    _set_session(response, stored_session.token)
+    return _public_user(user, include_email=True)
 
 
 @app.post("/auth/login", response_model=AuthenticatedUser)
-def login(body: LoginRequest, response: Response, request: Request) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
+def login(
+    body: LoginRequest,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
     email = body.email.strip().lower()
-    with db.lock:
-        user = next(
-            (
-                item
-                for item in db.users.values()
-                if item["email"].casefold() == email.casefold()
-            ),
-            None,
-        )
-        if user is None or not verify_password(body.password, user["password_hash"]):
-            raise api_error(
-                401, "INVALID_CREDENTIALS", "Email or password is incorrect."
-            )
-        token = db.create_session(user["id"])
-    _set_session(response, token)
-    return db.public_user(user)
+    user = session.scalar(select(User).where(User.email == email))
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise api_error(401, "INVALID_CREDENTIALS", "Email or password is incorrect.")
+    stored_session = UserSession(
+        user_id=user.id,
+        expires_at=datetime.now(UTC) + timedelta(seconds=SESSION_MAX_AGE_SECONDS),
+    )
+    session.add(stored_session)
+    session.commit()
+    _set_session(response, stored_session.token)
+    return _public_user(user, include_email=True)
 
 
 @app.post("/auth/logout", status_code=204)
 def logout(
-    response: Response, request: Request, user: dict = Depends(require_user)
+    response: Response,
+    request: Request,
+    user: User = Depends(require_user),
+    session: Session = Depends(get_session),
 ) -> Response:
-    db: MockDatabase = request.app.state.database
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
-    with db.lock:
-        db.sessions.pop(token, None)
+    stored_session = session.get(UserSession, token)
+    if stored_session is not None:
+        session.delete(stored_session)
+        session.commit()
     response.delete_cookie(
         SESSION_COOKIE_NAME,
         path="/",
@@ -293,40 +395,45 @@ def logout(
 
 
 @app.get("/auth/me", response_model=AuthenticatedUser)
-def me(request: Request, user: dict = Depends(require_user)) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    return db.public_user(user)
+def me(user: User = Depends(require_user)) -> dict[str, Any]:
+    return _public_user(user, include_email=True)
 
 
 @app.get("/dashboard")
-def dashboard(request: Request, user: dict = Depends(require_user)) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        return {
-            "rank": _rank(db, user["id"]),
-            "gamesPlayed": user["gamesPlayed"],
-            "bestScore": user["bestScore"],
-            "averageAccuracy": user["averageAccuracy"],
-            "streak": user["streak"],
-            "recentActivity": list(db.history.get(user["id"], []))[:5],
-        }
+def dashboard(
+    session: Session = Depends(get_session), user: User = Depends(require_user)
+) -> dict[str, Any]:
+    history = session.scalars(
+        select(GameHistory)
+        .where(GameHistory.user_id == user.id)
+        .order_by(GameHistory.played_at.desc())
+        .limit(5)
+    ).all()
+    return {
+        "rank": _rank(session, user.id),
+        "gamesPlayed": user.games_played,
+        "bestScore": user.best_score,
+        "averageAccuracy": user.average_accuracy,
+        "streak": user.streak,
+        "recentActivity": [_history_entry(entry) for entry in history],
+    }
 
 
 @app.get("/users", response_model=UserListResponse)
 def list_users(
     request: Request,
+    session: Session = Depends(get_session),
     search: str = "",
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     user: dict = Depends(require_user),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        items = [
-            _public_user(item)
-            for item in db.users.values()
-            if search.casefold() in item["username"].casefold()
-        ]
+    users = session.scalars(select(User).order_by(User.username_normalized)).all()
+    items = [
+        _public_user(item)
+        for item in users
+        if search.casefold() in item.username.casefold()
+    ]
     return {
         "items": items[offset : offset + limit],
         "pagination": _pagination(limit, offset, len(items)),
@@ -334,9 +441,10 @@ def list_users(
 
 
 @app.get("/users/{userId}", response_model=PublicUser)
-def get_user(request: Request, user_id: str = Path(alias="userId")) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    user = db.users.get(user_id)
+def get_user(
+    session: Session = Depends(get_session), user_id: str = Path(alias="userId")
+) -> dict[str, Any]:
+    user = session.get(User, user_id)
     if user is None:
         raise api_error(404, "NOT_FOUND", "Player was not found.")
     return _public_user(user)
@@ -345,37 +453,57 @@ def get_user(request: Request, user_id: str = Path(alias="userId")) -> dict[str,
 @app.get("/users/{userId}/stats", response_model=PlayerProfile)
 def get_user_stats(
     request: Request,
-    viewer: dict = Depends(require_user),
+    session: Session = Depends(get_session),
+    viewer: User = Depends(require_user),
     user_id: str = Path(alias="userId"),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        user = db.users.get(user_id)
-        if user is None:
-            raise api_error(404, "NOT_FOUND", "Player was not found.")
-        return {
-            "user": _public_user(user),
-            "rank": _rank(db, user_id),
-            "history": list(db.history.get(user_id, [])),
-            "isFollowing": user_id in db.following.get(viewer["id"], set()),
-        }
+    user = session.get(User, user_id)
+    if user is None:
+        raise api_error(404, "NOT_FOUND", "Player was not found.")
+    history = session.scalars(
+        select(GameHistory)
+        .where(GameHistory.user_id == user_id)
+        .order_by(GameHistory.played_at.desc())
+    ).all()
+    is_following = (
+        session.scalar(
+            select(Follow.id).where(
+                Follow.follower_id == viewer.id, Follow.followed_id == user_id
+            )
+        )
+        is not None
+    )
+    return {
+        "user": _public_user(user),
+        "rank": _rank(session, user_id),
+        "history": [_history_entry(entry) for entry in history],
+        "isFollowing": is_following,
+    }
 
 
 @app.get("/leaderboard")
 def leaderboard(
     request: Request,
+    session: Session = Depends(get_session),
     period: str = Query(default="global", pattern="^(global|weekly|daily)$"),
     search: str = "",
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    user = optional_user(request)
+    user = optional_user(request, session)
     factor = {"global": 1, "weekly": 0.88, "daily": 0.72}[period]
     entries = [
-        {**entry, "totalPoints": round(entry["totalPoints"] * factor)}
-        for entry in db.leaderboard()
-        if search.casefold() in entry["username"].casefold()
+        {
+            "id": item.id,
+            "username": item.username,
+            "avatar": item.avatar,
+            "totalPoints": round(item.total_points * factor),
+            "gamesPlayed": item.games_played,
+            "bestScore": item.best_score,
+            "accuracy": item.average_accuracy,
+        }
+        for item in session.scalars(select(User)).all()
+        if search.casefold() in item.username.casefold()
     ]
     entries.sort(
         key=lambda item: (
@@ -388,7 +516,7 @@ def leaderboard(
         (
             index
             for index, entry in enumerate(entries, start=1)
-            if user and entry["id"] == user["id"]
+            if user and entry["id"] == user.id
         ),
         None,
     )
@@ -402,95 +530,121 @@ def leaderboard(
 
 @app.get("/me/following")
 def get_following(
-    request: Request, user: dict = Depends(require_user)
+    session: Session = Depends(get_session), user: User = Depends(require_user)
 ) -> dict[str, list[str]]:
-    db: MockDatabase = request.app.state.database
-    return {"playerIds": sorted(db.following.get(user["id"], set()))}
+    followed_ids = session.scalars(
+        select(Follow.followed_id).where(Follow.follower_id == user.id)
+    ).all()
+    return {"playerIds": sorted(followed_ids)}
 
 
 @app.put("/users/{userId}/follow", status_code=204)
 def follow(
-    request: Request,
-    user: dict = Depends(require_user),
+    session: Session = Depends(get_session),
+    user: User = Depends(require_user),
     user_id: str = Path(alias="userId"),
 ) -> Response:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        if user_id not in db.users:
-            raise api_error(404, "NOT_FOUND", "Player was not found.")
-        if user_id == user["id"]:
-            raise api_error(409, "SELF_FOLLOW", "You cannot follow yourself.")
-        db.following.setdefault(user["id"], set()).add(user_id)
+    if session.get(User, user_id) is None:
+        raise api_error(404, "NOT_FOUND", "Player was not found.")
+    if user_id == user.id:
+        raise api_error(409, "SELF_FOLLOW", "You cannot follow yourself.")
+    existing = session.scalar(
+        select(Follow).where(
+            Follow.follower_id == user.id, Follow.followed_id == user_id
+        )
+    )
+    if existing is None:
+        session.add(Follow(follower_id=user.id, followed_id=user_id))
+        session.commit()
     return Response(status_code=204)
 
 
 @app.delete("/users/{userId}/follow", status_code=204)
 def unfollow(
-    request: Request,
-    user: dict = Depends(require_user),
+    session: Session = Depends(get_session),
+    user: User = Depends(require_user),
     user_id: str = Path(alias="userId"),
 ) -> Response:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        if user_id not in db.users:
-            raise api_error(404, "NOT_FOUND", "Player was not found.")
-        db.following.setdefault(user["id"], set()).discard(user_id)
+    if session.get(User, user_id) is None:
+        raise api_error(404, "NOT_FOUND", "Player was not found.")
+    session.execute(
+        delete(Follow).where(
+            Follow.follower_id == user.id, Follow.followed_id == user_id
+        )
+    )
+    session.commit()
     return Response(status_code=204)
 
 
 @app.post("/games", status_code=201)
 def start_game(
-    body: StartGameRequest, request: Request, user: dict = Depends(require_user)
+    body: StartGameRequest,
+    session: Session = Depends(get_session),
+    user: User = Depends(require_user),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
     started_at = datetime.now(UTC)
-    challenge_id = uuid4().hex
     numbers = generate_numbers(body.difficulty, body.count)
-    challenge = {
-        "id": challenge_id,
-        "ownerId": user["id"],
+    challenge = GameChallenge(
+        owner_id=user.id,
+        difficulty=body.difficulty,
+        count=body.count,
+        numbers=numbers,
+        started_at=started_at,
+        expires_at=started_at + timedelta(seconds=90),
+    )
+    player = {
+        "id": user.id,
+        "username": user.username,
+        "avatar": user.avatar,
+        "currentScore": 0,
         "difficulty": body.difficulty,
-        "count": body.count,
-        "numbers": numbers,
-        "startedAt": started_at.isoformat(),
-        "expiresAt": (started_at + timedelta(seconds=90)).isoformat(),
-        "submitted": False,
+        "completed": 0,
+        "total": body.count,
+        "elapsed": 0,
+        "status": "Playing",
+        "accuracy": 0,
     }
-    with db.lock:
-        db.challenges[challenge_id] = challenge
-        db.active_players[user["id"]] = {
-            "id": user["id"],
-            "username": user["username"],
-            "avatar": user["avatar"],
-            "currentScore": 0,
-            "difficulty": body.difficulty,
-            "completed": 0,
-            "total": body.count,
-            "elapsed": 0,
-            "status": "Playing",
-            "accuracy": 0,
-        }
+    active_session = session.get(LivePlayerSession, user.id)
+    if active_session is None:
+        active_session = LivePlayerSession(
+            user_id=user.id,
+            payload=player,
+            updated_at=started_at,
+            expires_at=started_at + timedelta(minutes=15),
+        )
+        session.add(active_session)
+    else:
+        active_session.payload = player
+        active_session.updated_at = started_at
+        active_session.expires_at = started_at + timedelta(minutes=15)
+    session.add(challenge)
+    session.commit()
     return {
-        key: value
-        for key, value in challenge.items()
-        if key not in {"ownerId", "submitted"}
+        "id": challenge.id,
+        "difficulty": challenge.difficulty,
+        "count": challenge.count,
+        "numbers": challenge.numbers,
+        "startedAt": _utc_iso(challenge.started_at),
+        "expiresAt": _utc_iso(challenge.expires_at),
     }
 
 
 @app.get("/games/{gameId}")
 def get_game(
-    request: Request,
-    user: dict = Depends(require_user),
+    session: Session = Depends(get_session),
+    user: User = Depends(require_user),
     game_id: str = Path(alias="gameId"),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    challenge = db.challenges.get(game_id)
-    if challenge is None or challenge["ownerId"] != user["id"]:
+    challenge = session.get(GameChallenge, game_id)
+    if challenge is None or challenge.owner_id != user.id:
         raise api_error(404, "NOT_FOUND", "Challenge was not found.")
     return {
-        key: value
-        for key, value in challenge.items()
-        if key not in {"ownerId", "submitted", "submission", "result", "idempotencyKey"}
+        "id": challenge.id,
+        "difficulty": challenge.difficulty,
+        "count": challenge.count,
+        "numbers": challenge.numbers,
+        "startedAt": _utc_iso(challenge.started_at),
+        "expiresAt": _utc_iso(challenge.expires_at),
     }
 
 
@@ -498,98 +652,138 @@ def get_game(
 async def submit_game(
     body: GameSubmission,
     request: Request,
+    session: Session = Depends(get_session),
     game_id: str = Path(alias="gameId"),
     idempotency_key: str | None = Header(
         default=None, alias="Idempotency-Key", max_length=128
     ),
-    user: dict = Depends(require_user),
+    user: User = Depends(require_user),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        challenge = db.challenges.get(game_id)
-        if challenge is None or challenge["ownerId"] != user["id"]:
-            raise api_error(404, "NOT_FOUND", "Challenge was not found.")
-        if challenge["submitted"]:
-            if (
-                challenge.get("idempotencyKey") == idempotency_key
-                and challenge.get("submission") == body.model_dump()
-            ):
-                return challenge["result"]
-            raise api_error(
-                409, "ALREADY_SUBMITTED", "This challenge has already been submitted."
-            )
-        if datetime.now(UTC) > datetime.fromisoformat(challenge["expiresAt"]):
-            raise api_error(410, "GAME_EXPIRED", "This challenge has expired.")
+    challenge = session.scalar(
+        select(GameChallenge).where(GameChallenge.id == game_id).with_for_update()
+    )
+    if challenge is None or challenge.owner_id != user.id:
+        raise api_error(404, "NOT_FOUND", "Challenge was not found.")
+    locked_user = session.scalar(
+        select(User).where(User.id == user.id).with_for_update()
+    )
+    if locked_user is None:
+        raise api_error(401, "UNAUTHORIZED", "Authentication is required.")
+    user = locked_user
+    previous = session.scalar(
+        select(GameSubmissionRecord).where(
+            GameSubmissionRecord.challenge_id == challenge.id
+        )
+    )
+    if previous is not None:
+        if (
+            previous.idempotency_key == idempotency_key
+            and previous.submitted_answer == body.submittedAnswer
+            and previous.time_taken == body.timeTaken
+        ):
+            return previous.result
+        raise api_error(
+            409, "ALREADY_SUBMITTED", "This challenge has already been submitted."
+        )
+    expires_at = challenge.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
+    if now > expires_at:
+        raise api_error(410, "GAME_EXPIRED", "This challenge has expired.")
 
-        correct_answer = sum(challenge["numbers"])
-        accuracy = accuracy_for(body.submittedAnswer, correct_answer)
-        points = score_for(
-            challenge["difficulty"], accuracy, body.timeTaken, challenge["count"]
+    correct_answer = sum(challenge.numbers)
+    accuracy = accuracy_for(body.submittedAnswer, correct_answer)
+    points = score_for(challenge.difficulty, accuracy, body.timeTaken, challenge.count)
+    user.total_points += points
+    user.games_played += 1
+    user.best_score = max(user.best_score, points)
+    user.average_accuracy = round(
+        ((user.average_accuracy * (user.games_played - 1)) + accuracy)
+        / user.games_played
+    )
+    user.streak = user.streak + 1 if accuracy == 100 else 0
+    session.flush()
+    result = {
+        "submittedAnswer": body.submittedAnswer,
+        "correctAnswer": correct_answer,
+        "difference": abs(body.submittedAnswer - correct_answer),
+        "timeTaken": body.timeTaken,
+        "accuracy": accuracy,
+        "pointsEarned": points,
+        "rankAchieved": _rank(session, user.id),
+    }
+    challenge.submitted_at = now
+    session.add(
+        GameSubmissionRecord(
+            challenge_id=challenge.id,
+            user_id=user.id,
+            idempotency_key=idempotency_key,
+            submitted_answer=body.submittedAnswer,
+            time_taken=body.timeTaken,
+            result=result,
+            created_at=now,
         )
-        user["totalPoints"] += points
-        user["gamesPlayed"] += 1
-        user["bestScore"] = max(user["bestScore"], points)
-        user["averageAccuracy"] = round(
-            ((user["averageAccuracy"] * (user["gamesPlayed"] - 1)) + accuracy)
-            / user["gamesPlayed"]
+    )
+    session.add(
+        GameHistory(
+            user_id=user.id,
+            challenge_id=challenge.id,
+            score=points,
+            accuracy=accuracy,
+            time_taken=body.timeTaken,
+            difficulty=challenge.difficulty,
+            correct_answer=correct_answer,
+            submitted_answer=body.submittedAnswer,
+            played_at=now,
         )
-        user["streak"] = user["streak"] + 1 if accuracy == 100 else 0
-        result = {
-            "submittedAnswer": body.submittedAnswer,
-            "correctAnswer": correct_answer,
-            "difference": abs(body.submittedAnswer - correct_answer),
-            "timeTaken": body.timeTaken,
-            "accuracy": accuracy,
-            "pointsEarned": points,
-            "rankAchieved": _rank(db, user["id"]),
-        }
-        history_entry = {
-            "id": uuid4().hex,
-            "date": datetime.now(UTC).isoformat(),
-            "score": points,
-            "accuracy": accuracy,
-            "timeTaken": body.timeTaken,
-            "difficulty": challenge["difficulty"],
-            "correctAnswer": correct_answer,
-            "submittedAnswer": body.submittedAnswer,
-        }
-        db.history.setdefault(user["id"], []).insert(0, history_entry)
-        challenge.update(
+    )
+    session.add(
+        LeaderboardSnapshot(
+            user_id=user.id,
+            total_points=user.total_points,
+            games_played=user.games_played,
+            accuracy=user.average_accuracy,
+            captured_at=now,
+        )
+    )
+    player = _active_player(session, user.id)
+    if player:
+        player.update(
             {
-                "submitted": True,
-                "submission": body.model_dump(),
-                "idempotencyKey": idempotency_key,
-                "result": result,
+                "currentScore": points,
+                "completed": challenge.count,
+                "elapsed": body.timeTaken,
+                "accuracy": accuracy,
+                "status": "Completed",
             }
         )
-        player = db.active_players.get(user["id"])
-        if player:
-            player.update(
-                {
-                    "currentScore": points,
-                    "completed": challenge["count"],
-                    "elapsed": body.timeTaken,
-                    "accuracy": accuracy,
-                    "status": "Completed",
-                }
-            )
+        active_session = session.get(LivePlayerSession, user.id)
+        active_session.payload = player
+        active_session.updated_at = now
+        active_session.expires_at = now + timedelta(minutes=15)
+    session.commit()
 
     if player:
         connections: LiveConnections = request.app.state.live_connections
         for event_type in ("progress", "score", "accuracy", "completed"):
-            await connections.publish(user["id"], event_type, player.copy())
+            await connections.publish(user.id, event_type, player.copy())
     return result
 
 
 @app.get("/me/game-history")
 def game_history(
-    request: Request,
+    session: Session = Depends(get_session),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    user: dict = Depends(require_user),
+    user: User = Depends(require_user),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    items = list(db.history.get(user["id"], []))
+    records = session.scalars(
+        select(GameHistory)
+        .where(GameHistory.user_id == user.id)
+        .order_by(GameHistory.played_at.desc())
+    ).all()
+    items = [_history_entry(entry) for entry in records]
     return {
         "items": items[offset : offset + limit],
         "pagination": _pagination(limit, offset, len(items)),
@@ -598,20 +792,30 @@ def game_history(
 
 @app.get("/live/players")
 def live_players(
-    request: Request,
+    session: Session = Depends(get_session),
     following_only: bool = Query(default=False, alias="followingOnly"),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    user: dict = Depends(require_user),
+    user: User = Depends(require_user),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        followed = db.following.get(user["id"], set())
-        items = [
-            dict(player)
-            for player_id, player in db.active_players.items()
-            if not following_only or player_id in followed
-        ]
+    now = datetime.now(UTC)
+    session.execute(
+        delete(LivePlayerSession).where(LivePlayerSession.expires_at <= now)
+    )
+    session.commit()
+    followed = set(
+        session.scalars(
+            select(Follow.followed_id).where(Follow.follower_id == user.id)
+        ).all()
+    )
+    active_sessions = session.scalars(
+        select(LivePlayerSession).where(LivePlayerSession.expires_at > now)
+    ).all()
+    items = [
+        dict(active.payload)
+        for active in active_sessions
+        if not following_only or active.user_id in followed
+    ]
     return {
         "items": items[offset : offset + limit],
         "pagination": _pagination(limit, offset, len(items)),
@@ -620,13 +824,13 @@ def live_players(
 
 @app.get("/live/players/{userId}")
 def get_live_player(
-    request: Request,
-    user: dict = Depends(require_user),
+    session: Session = Depends(get_session),
+    user: User = Depends(require_user),
     user_id: str = Path(alias="userId"),
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    player = db.active_players.get(user_id)
+    player = _active_player(session, user_id)
     if player is None:
+        session.commit()
         raise api_error(404, "NOT_FOUND", "Player is not active.")
     return dict(player)
 
@@ -634,17 +838,26 @@ def get_live_player(
 @app.websocket("/ws/live/players/{userId}")
 async def live_player_stream(websocket: WebSocket, userId: str) -> None:
     user_id = userId
-    db: MockDatabase = websocket.app.state.database
     token = websocket.cookies.get(SESSION_COOKIE_NAME, "")
-    with db.lock:
-        viewer_id = db.sessions.get(token)
-        player = db.active_players.get(user_id)
-    if viewer_id not in db.users:
-        await websocket.close(code=4401)
-        return
-    if player is None:
-        await websocket.close(code=4404)
-        return
+    with websocket.app.state.session_factory() as session:
+        stored_session = session.get(UserSession, token)
+        if stored_session is None:
+            await websocket.close(code=4401)
+            return
+        session_expires_at = stored_session.expires_at
+        if session_expires_at.tzinfo is None:
+            session_expires_at = session_expires_at.replace(tzinfo=UTC)
+        if session_expires_at <= datetime.now(UTC):
+            await websocket.close(code=4401)
+            return
+        if session.get(User, stored_session.user_id) is None:
+            await websocket.close(code=4401)
+            return
+        player = _active_player(session, user_id)
+        if player is None:
+            session.commit()
+            await websocket.close(code=4404)
+            return
     await websocket.accept()
     manager: LiveConnections = websocket.app.state.live_connections
     sequence = await manager.connect(user_id, websocket)
@@ -666,27 +879,31 @@ async def live_player_stream(websocket: WebSocket, userId: str) -> None:
 
 @app.get("/me/preferences")
 def get_preferences(
-    request: Request, user: dict = Depends(require_user)
+    session: Session = Depends(get_session), user: User = Depends(require_user)
 ) -> dict[str, Any]:
-    db: MockDatabase = request.app.state.database
-    return dict(db.preferences.get(user["id"], {"matchNotifications": True}))
+    preferences = session.get(UserPreference, user.id)
+    return {
+        "matchNotifications": preferences.match_notifications if preferences else True
+    }
 
 
 @app.patch("/me/preferences")
 def update_preferences(
-    body: PreferencesUpdate, request: Request, user: dict = Depends(require_user)
+    body: PreferencesUpdate,
+    session: Session = Depends(get_session),
+    user: User = Depends(require_user),
 ) -> dict[str, Any]:
     if body.matchNotifications is None:
         raise api_error(
             400, "INVALID_REQUEST", "At least one preference must be provided."
         )
-    db: MockDatabase = request.app.state.database
-    with db.lock:
-        preferences = db.preferences.setdefault(
-            user["id"], {"matchNotifications": True}
-        )
-        preferences["matchNotifications"] = body.matchNotifications
-        return dict(preferences)
+    preferences = session.get(UserPreference, user.id)
+    if preferences is None:
+        preferences = UserPreference(user_id=user.id)
+        session.add(preferences)
+    preferences.match_notifications = body.matchNotifications
+    session.commit()
+    return {"matchNotifications": preferences.match_notifications}
 
 
 def run() -> None:

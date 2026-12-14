@@ -21,11 +21,6 @@ npm run dev
 Open the URL printed by Vite, typically `http://localhost:5173`.
 The frontend connects to the FastAPI backend at `http://localhost:8000` by default. Set `VITE_API_BASE_URL` to override it.
 
-## Demo account
-
-- Email: `demo@mindsprint.com`
-- Password: `demo123`
-
 ## Test and build
 
 ```bash

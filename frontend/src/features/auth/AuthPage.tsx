@@ -33,12 +33,6 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
     } finally { setLoading(false) }
   }
 
-  const demoLogin = async () => {
-    setLoading(true)
-    setErrors({})
-    try { await login('demo@mindsprint.com', 'demo123') } catch (error) { setErrors({ form: error instanceof Error ? error.message : 'Could not login.' }) } finally { setLoading(false) }
-  }
-
   return <div className="auth-page">
     <div className="auth-brand"><span className="brand-mark large"><Zap size={22}/></span><div><strong>MindSprint</strong><small>Mental Math Arena</small></div></div>
     <form className="auth-card" onSubmit={submit}>
@@ -49,7 +43,6 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
       <label>Password<div className="password-input"><input type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password"/><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={18}/> : <Eye size={18}/>}</button></div>{errors.password && <small className="field-error">{errors.password}</small>}</label>
       {mode === 'signup' && <label>Confirm password<div className="password-input"><input type={showPassword ? 'text' : 'password'} value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder="Repeat password"/><button type="button" aria-label="Toggle password visibility" onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={18}/> : <Eye size={18}/>}</button></div>{errors.confirm && <small className="field-error">{errors.confirm}</small>}</label>}
       <button className="primary-button wide" type="submit" disabled={loading}>{loading ? 'Please wait...' : mode === 'login' ? 'Log in' : 'Create account'}</button>
-      {mode === 'login' && <button className="demo-button" type="button" onClick={demoLogin} disabled={loading}>Try demo account</button>}
       <p className="auth-switch">{mode === 'login' ? 'New to the arena?' : 'Already have an account?'} <a href={mode === 'login' ? '/signup' : '/login'}>{mode === 'login' ? 'Create account' : 'Log in'}</a></p>
     </form>
   </div>
