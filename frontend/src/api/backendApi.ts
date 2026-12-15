@@ -105,7 +105,13 @@ export async function getLivePlayer(id: string): Promise<ActivePlayer> {
 }
 
 export function getLivePlayerSocketUrl(id: string): string {
-  return `${API_BASE_URL.replace(/^http/, 'ws')}/ws/live/players/${encodeURIComponent(id)}`
+  const baseUrl = API_BASE_URL || window.location.origin
+  const socketUrl = new URL(
+    `${baseUrl}/ws/live/players/${encodeURIComponent(id)}`,
+    window.location.origin,
+  )
+  socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  return socketUrl.toString()
 }
 
 export async function followPlayer(playerId: string): Promise<void> {

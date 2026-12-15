@@ -91,4 +91,15 @@ describe('backend API adapter', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('/auth/logout')
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'include', method: 'POST' })
   })
+
+  it('builds a same-origin WebSocket URL when the API base is relative', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', '/api')
+    vi.resetModules()
+    const apiWithRelativeBase = await import('./backendApi')
+
+    const socketUrl = new URL(apiWithRelativeBase.getLivePlayerSocketUrl('player 1'))
+    expect(socketUrl.protocol).toBe('ws:')
+    expect(socketUrl.pathname).toBe('/api/ws/live/players/player%201')
+    expect(socketUrl.host).toBe(window.location.host)
+  })
 })
