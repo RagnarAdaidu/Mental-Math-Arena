@@ -1,6 +1,6 @@
 # MindSprint Mental Math Arena
 
-## Run with Docker Compose
+## Deploy with Docker Compose
 
 Copy `.env.example` to `.env`, set a non-empty `POSTGRES_PASSWORD` in `.env`, then start the stack from the repository root:
 
@@ -9,9 +9,22 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Open `http://localhost:8080`. Nginx serves the frontend and proxies API and WebSocket requests. The backend waits for PostgreSQL, applies Alembic migrations at startup, and then starts FastAPI. PostgreSQL data is stored in the `postgres_data` named volume.
+Open `http://localhost:8080`. The frontend and FastAPI backend are built into and served from a single `app` container; Nginx serves the frontend and proxies API and WebSocket requests to FastAPI. The app waits for PostgreSQL, applies Alembic migrations at startup, and then starts both services under process supervision. PostgreSQL remains a separate service, and its data is stored in the `postgres_data` named volume.
 
 Database credentials are read from `.env`, which is ignored by Git; no database password is committed. Choose a unique password before the first start. Changing `POSTGRES_PASSWORD` after PostgreSQL has initialized its persistent volume does not rotate the database role password. To stop the stack without deleting data, run `docker compose down`; `docker compose down -v` also deletes the PostgreSQL data volume, so only use `-v` when you intend to erase that data.
+
+For production behind HTTPS, set `MINDSPRINT_COOKIE_SECURE=1` in `.env` and recreate the app container with `docker compose up -d app`. Set `APP_PORT` to change the host port.
+
+## Deploy to Render
+
+The root `render.yaml` configures a Render web service and a managed PostgreSQL database. To deploy:
+
+1. Push this repository to GitHub.
+2. In Render, choose **New → Blueprint**, connect the repository, and select the branch to deploy.
+3. Review the web-service and PostgreSQL plans and their costs, then apply the Blueprint.
+4. When deployment finishes, open the web service's `onrender.com` URL.
+
+Render builds the app from the root `Dockerfile`, provides the database connection, and supplies the web-service port. The app container applies database migrations when it starts. Keep the database private; the Blueprint does not expose a database port.
 
 ## Run services locally
 
