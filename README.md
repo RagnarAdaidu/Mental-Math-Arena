@@ -17,14 +17,16 @@ For production behind HTTPS, set `MINDSPRINT_COOKIE_SECURE=1` in `.env` and recr
 
 ## Deploy to Render
 
-The root `render.yaml` configures a Render web service and a managed PostgreSQL database. To deploy:
+The root `render.yaml` configures a free Render web service and a free managed PostgreSQL database. To deploy:
 
 1. Push this repository to GitHub.
 2. In Render, choose **New → Blueprint**, connect the repository, and select the branch to deploy.
-3. Review the web-service and PostgreSQL plans and their costs, then apply the Blueprint.
+3. Confirm Render shows the free plans and no charges before applying the Blueprint.
 4. When deployment finishes, open the web service's `onrender.com` URL.
 
 Render builds the app from the root `Dockerfile`, provides the database connection, and supplies the web-service port. The app container applies database migrations when it starts. Keep the database private; the Blueprint does not expose a database port.
+
+Free web services can go to sleep when idle and take time to wake up. Render's free PostgreSQL databases are temporary and expire after 30 days, so this setup is for demos and testing, not important or permanent data. Check Render's current plan details before creating the Blueprint; if a free plan is unavailable, do not apply a paid plan unless you want to pay.
 
 ## Run services locally
 

@@ -2,7 +2,7 @@ services:
   - type: web
     name: mental-math-arena
     runtime: docker
-    plan: starter
+    plan: free
     region: oregon
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -19,5 +19,5 @@ databases:
   - name: mental-math-arena-db
     databaseName: mindsprint
     user: mindsprint
-    plan: basic-256mb
+    plan: free
     region: oregon
