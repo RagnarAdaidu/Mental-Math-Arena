@@ -26,6 +26,8 @@ The root `render.yaml` configures a free Render web service and a free managed P
 
 Render builds the app from the root `Dockerfile`, provides the database connection, and supplies the web-service port. The app container applies database migrations when it starts. Keep the database private; the Blueprint does not expose a database port.
 
+GitHub Actions runs the frontend and backend test suites for pushes and pull requests. To deploy only after both suites pass, create a deploy hook for the Render web service and add its URL as the `RENDER_DEPLOY_HOOK_URL` Actions secret in the GitHub repository (**Settings → Secrets and variables → Actions**). The Blueprint disables Render's automatic deploys; pushes to the repository's default branch deploy through the hook after tests pass. Pull requests run tests but do not deploy.
+
 Free web services can go to sleep when idle and take time to wake up. Render's free PostgreSQL databases are temporary and expire after 30 days, so this setup is for demos and testing, not important or permanent data. Check Render's current plan details before creating the Blueprint; if a free plan is unavailable, do not apply a paid plan unless you want to pay.
 
 ## Run services locally
